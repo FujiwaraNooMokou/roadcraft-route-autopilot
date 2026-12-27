@@ -1,0 +1,7 @@
+.work/
+manual_pak_files/
+manual_pak_files.zip
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

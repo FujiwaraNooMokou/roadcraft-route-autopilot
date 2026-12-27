@@ -1,0 +1,34 @@
+{
+  "id": "route_autopilot",
+  "name": "Route Autopilot",
+  "version": "1.0.0",
+  "type": "ssl_patch",
+  "description": "Свои маршруты по точкам на карте (eagle mode) для любой техники игрока с иконками автопилота и постановкой на ручник.",
+  "new_modules": [
+    "route_mod/route_autopilot.ssc"
+  ],
+  "entry_hooks": [
+    {
+      "target": "ui_controllers/ui_route_markers_manager.ssc",
+      "function": "Init",
+      "import": "route_mod.route_autopilot",
+      "insert_before_end": "      new RouteModController().Init() // route mod"
+    }
+  ],
+  "keymap_commands": [
+    ["RouteModToggle", "keyboard", 21],
+    ["RouteModDelete", "mouse", 1],
+    ["RouteModCancel", "keyboard", 14]
+  ],
+  "truck_routing": {
+    "enabled": true,
+    "add_ai_marker": true,
+    "route_donors": {
+      "aramatsu_r1_asphalt_roller": "ds_55katok_roller_old",
+      "arling_750r_roller_new": "ds_55katok_roller_old",
+      "epec_lt200_dumptruck_new": "ds_135bunker_paver_old",
+      "warden_kochevnik_mob_new": "khan_lo_strannik_mob_old"
+    },
+    "route_skip": ["n_and_s_", "qa_"]
+  }
+}

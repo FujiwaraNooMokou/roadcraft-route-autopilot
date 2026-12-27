@@ -1,0 +1,580 @@
+import camera.camera
+import camera.camera_manager
+import extensions.keymap.input_links
+import game.eagle_camera.eagle_camera_controller
+import game.objective_system.tasks.establish_route.prop_establish_node_view
+import game.player_markers.player_marker_route
+import game.routing.prop_route_following
+import game.routing.route_behaviours.move_by_points_route_behaviour
+import game.routing.route_behaviours.route_behaviour
+import game.truck.gearbox.prop_truck_gearbox_controller
+import game.truck.gearbox.truck_gearbox_state
+import game.truck.hovered_truck_hint_state
+import game.truck.truck_phys_unit
+import input.input_screen_priority_enum
+import main.game_session.game_context_fsm_state_eagle_mode
+import main.game_session.game_session
+import main.global_typemap
+import math.line
+import math.vector_2d
+import math.vector_3d
+import network.redstone.replication.prop_replicated
+import packages.package_input_screen.input_screen
+import packages.package_input_screen.input_screen_event
+import packages.package_ui_cursor_controller.ui_cursor_controller
+import ssl.cdt_info
+import ssl.geom
+import ssl.iactor
+import ssl.async_scheduler
+import ssl.lib.shootrays
+import trucks.prop_truck
+import trucks.user_ownership
+import ui.notification.notification_system
+import ui_controllers.nav_legend.ui_nav_legend_controller_new
+import ui_controllers.tooltip.ui_screen_input_hints_tooltip_controller
+
+// RoadCraft route mod. On the map (eagle mode):
+//  - hover a vehicle and press Y (keymap action Game.RouteModToggle) -> route editing for that vehicle;
+//    on a vehicle driving such a route -> editing of its remaining points;
+//  - while editing: left click on the ground -> add a point (between two points when clicked near the line,
+//    else at the end); drag a point with the left button -> move it; right click on a point -> delete it;
+//  - press Y again -> the vehicle drives along the points (one way) and stops at the last one;
+//    no points left -> the route is cancelled;
+//  - Backspace while editing -> editing is dropped and a driving vehicle stops.
+// Created once per game session by UiRouteMarkersManager.Init(); lives through its event subscriptions.
+class RouteModController
+
+   [public]
+   func Init()
+      var session = $globalStorage.Get<GameSession>()
+      eagle = session.GetEagleCameraController()
+      notifications = session.GetNotificationSystem()
+      eagle.OnStateChanged += HandleEagleStateChanged
+
+      var toggleLink = new InputLinkAction()
+      toggleLink.SetLink(TOGGLE_ACTION)
+      toggleScreen = new InputScreen("route_mod_toggle", false, toggleLink)
+      var toggleEvent = toggleScreen.Get(toggleLink)
+      toggleEvent.OnPress += HandleToggle
+
+      // while editing, left click (the map's select action) is taken over to place and drag points
+      var clickLink = new InputLinkAction()
+      clickLink.SetLink(CLICK_ACTION)
+      var deleteLink = new InputLinkAction()
+      deleteLink.SetLink(DELETE_ACTION)
+      var cancelLink = new InputLinkAction()
+      cancelLink.SetLink(CANCEL_ACTION)
+      editScreen = new InputScreen("route_mod_edit", false, InputScreenPriority.GAMEPLAY_POPUP, clickLink, deleteLink, cancelLink)
+      var clickEvent = editScreen.Get(clickLink)
+      clickEvent.OnPress += HandleClick
+      clickEvent.OnRelease += HandleClickRelease
+      var deleteEvent = editScreen.Get(deleteLink)
+      deleteEvent.OnPress += HandleDelete
+      var cancelEvent = editScreen.Get(cancelLink)
+      cancelEvent.OnPress += HandleCancel
+
+      routeHint = new NavLegendHint(LABEL_ROUTE, toggleEvent, null)
+      pointHint = new NavLegendHint(LABEL_POINT, clickEvent, null)
+      deleteHint = new NavLegendHint(LABEL_DELETE, deleteEvent, null)
+      cancelHint = new NavLegendHint(LABEL_CANCEL, cancelEvent, null)
+      goHint = new NavLegendHint(LABEL_GO, toggleEvent, null)
+
+      routeView = new PlayerMarkerRoute(V3Zero())
+      routeView.Init()
+      autopilots = new array<RouteAutopilot>()
+   end
+
+   const TOGGLE_ACTION = "Game.RouteModToggle"
+   const CLICK_ACTION = "Game.EnterTruck"
+   const DELETE_ACTION = "Game.RouteModDelete"
+   const CANCEL_ACTION = "Game.RouteModCancel"
+   const LABEL_ROUTE = "Маршрут"
+   const LABEL_EDIT = "Изменить маршрут"
+   const LABEL_CANCEL = "Отменить маршрут"
+   const LABEL_POINT = "Точка маршрута"
+   const LABEL_DELETE = "Удалить точку"
+   const LABEL_GO = "Поехать"
+   // a point is under the cursor within this share of the distance from the camera to the ground under it
+   const PICK_SCALE = 0.03
+
+   var eagle : EagleCameraController
+   var notifications : NotificationSystem
+   var hintState : HoveredTruckHintState
+   var tooltip : UiScreenInputHintsTooltipController
+   var toggleScreen : InputScreen
+   var editScreen : InputScreen
+   var routeHint : NavLegendHint
+   var pointHint : NavLegendHint
+   var deleteHint : NavLegendHint
+   var cancelHint : NavLegendHint
+   var goHint : NavLegendHint
+   var routeView : PlayerMarkerRoute
+   var autopilots : array<RouteAutopilot>
+   var onMap : bool
+   // editing: the vehicle, its position when editing started, the points, the autopilot whose route is edited
+   var editTruck : Iactor
+   var editStart : Vector3d
+   var points : array<Vector3d>
+   var editAutopilot : RouteAutopilot
+   var editTask : AsyncSchedulerTask
+   var hovered : int = -1
+   var dragged : int = -1
+   var cursorRange : float
+
+   func HandleEagleStateChanged(toEagle : bool)
+      onMap = toEagle
+      if toEagle
+         if hintState == null
+            // the map state exists by now; its hover state drives the "enter truck" hint we follow
+            var mapState = $globalStorage.Get<GameSession>().GetGameContextFsmStateEagleMode()
+            hintState = mapState.GetHoveredTruckHintState()
+            tooltip = mapState.GetTooltipController()
+            hintState.OnChanged += UpdateHints
+         end
+         toggleScreen.Awake()
+      else
+         CancelEdit()
+         toggleScreen.Sleep()
+      end
+      UpdateHints()
+   end
+
+   // the vehicle the map's "enter" hint refers to: under the cursor, or its map icon hovered
+   // (fields of the game's HoveredTruckHintState, which has no public getter)
+   func HoveredTruck() : Iactor
+      if hintState == null or !hintState.IsVisible()
+         return null
+      end
+      var truck = hintState.isMarkerHovered ? hintState.markerHoveredTruck : hintState.truckHovered
+      if truck == null
+         return null
+      end
+      return truck.owner
+   end
+
+   // the autopilot driving the vehicle, if any (finished ones are dropped here)
+   func FindAutopilot(truck : Iactor) : RouteAutopilot
+      var found : RouteAutopilot = null
+      var i = 0
+      while i < autopilots.Count()
+         var autopilot = autopilots[i]
+         if !autopilot.IsDriving()
+            autopilots.RemoveAt(i)
+         else
+            if autopilot.GetTruck() == truck
+               found = autopilot
+            end
+            i += 1
+         end
+      end
+      return found
+   end
+
+   func UpdateHints()
+      if tooltip == null
+         return
+      end
+      tooltip.RemoveHint(routeHint)
+      tooltip.RemoveHint(pointHint)
+      tooltip.RemoveHint(deleteHint)
+      tooltip.RemoveHint(cancelHint)
+      tooltip.RemoveHint(goHint)
+      if editTruck != null
+         tooltip.AddHint(pointHint, 1)
+         if hovered != -1
+            tooltip.AddHint(deleteHint, 1)
+         end
+         tooltip.AddHint(goHint, 1)
+         tooltip.AddHint(cancelHint, 1)
+      elif eagle.IsActive()
+         var truck = HoveredTruck()
+         var routing = truck?.TryGet<PropRouteFollowing>()
+         if routing != null and routing.IsBehaviourSupported(RouteBehaviourType.MOVE_BY_POINTS)
+            if routing.IsOnRoute()
+               if FindAutopilot(truck) != null
+                  routeHint.label = LABEL_EDIT
+               else
+                  routeHint.label = routing.TryGetRoadPlanIndex() == -1 ? LABEL_CANCEL : ""
+               end
+            else
+               routeHint.label = LABEL_ROUTE
+            end
+            if routeHint.label != ""
+               tooltip.AddHint(routeHint, 1)
+            end
+         end
+      end
+      tooltip.ShowCurrent()
+   end
+
+   func HandleToggle()
+      if editTruck != null
+         FinishEdit()
+         return
+      end
+      var hoveredTruck = HoveredTruck()
+      if hoveredTruck == null
+         notifications.Notify("Наведите курсор на машину и нажмите Y")
+         return
+      end
+      var routing = hoveredTruck.TryGet<PropRouteFollowing>()
+      if routing == null or !routing.IsBehaviourSupported(RouteBehaviourType.MOVE_BY_POINTS)
+         notifications.Notify("Эта техника не умеет ездить по маршруту")
+         return
+      end
+      if routing.IsOnRoute()
+         var autopilot = FindAutopilot(hoveredTruck)
+         if autopilot != null
+            // the vehicle keeps driving while its remaining points are edited
+            editAutopilot = autopilot
+            autopilot.SetEditing(true, onMap)
+            StartEdit(hoveredTruck, autopilot.RemainingPoints())
+            return
+         end
+         if routing.TryGetRoadPlanIndex() != -1
+            notifications.Notify("Машина занята дорожными работами")
+            return
+         end
+         routing.CancelRouteOnlyUnit()
+         notifications.Notify("Маршрут отменён")
+         UpdateHints()
+         return
+      end
+      StartEdit(hoveredTruck, new array<Vector3d>())
+   end
+
+   func StartEdit(truck : Iactor, route : array<Vector3d>)
+      editTruck = truck
+      editStart = truck.Get<Geom>().GetPos()
+      points = route
+      RebuildView()
+      editScreen.Awake()
+      editTask = GetLevelScheduler().EachFrameEx(UpdateEdit)
+      UpdateHints()
+   end
+
+   // the route line: the vehicle, then the points (view node i + 2 is points[i])
+   func RebuildView()
+      hovered = -1
+      routeView.ClearNodes()
+      routeView.AddNodeWithReturn(editStart)
+      for var point in points
+         routeView.AddNodeWithReturn(point)
+      end
+   end
+
+   func PointNode(index : int) : PropEstablishNodeView
+      return routeView.GetNodes()[index + 2]
+   end
+
+   // each frame while editing: the dragged point follows the cursor, else the point under it is highlighted
+   func UpdateEdit()
+      var ground = CursorGroundPoint()
+      if ground == null
+         return
+      end
+      if dragged != -1
+         points.RemoveAt(dragged)
+         points.Insert(dragged, ground)
+         PointNode(dragged).MoveTo(ground)
+         return
+      end
+      var nearest = -1
+      var nearestDist = cursorRange * PICK_SCALE
+      var i = 0
+      while i < points.Count()
+         var dist = V3Dist(points[i], ground)
+         if dist < nearestDist
+            nearest = i
+            nearestDist = dist
+         end
+         i += 1
+      end
+      if nearest != hovered
+         if hovered != -1
+            PointNode(hovered).Unselect()
+         end
+         hovered = nearest
+         if hovered != -1
+            PointNode(hovered).Select()
+         end
+         UpdateHints()
+      end
+   end
+
+   func HandleClick()
+      if editTruck == null
+         return
+      end
+      if hovered != -1
+         dragged = hovered
+         return
+      end
+      var point = CursorGroundPoint()
+      if point == null
+         return
+      end
+      // near a segment of the line -> between its points, else at the end
+      var at = points.Count()
+      var bestDist = cursorRange * PICK_SCALE
+      var from = editStart
+      var i = 0
+      while i < points.Count()
+         var dist = DistPointLineSegment(point, from, points[i])
+         if dist < bestDist
+            at = i
+            bestDist = dist
+         end
+         from = points[i]
+         i += 1
+      end
+      points.Insert(at, point)
+      RebuildView()
+   end
+
+   func HandleClickRelease()
+      if dragged == -1
+         return
+      end
+      dragged = -1
+      routeView.UpdateVisual()
+   end
+
+   func HandleDelete()
+      if editTruck == null or hovered == -1 or dragged != -1
+         return
+      end
+      points.RemoveAt(hovered)
+      RebuildView()
+      UpdateHints()
+   end
+
+   func HandleCancel()
+      if editTruck == null
+         return
+      end
+      var autopilot = editAutopilot
+      CancelEdit()
+      if autopilot != null
+         autopilot.Stop()
+         UpdateHints()
+      end
+      notifications.Notify("Маршрут отменён")
+   end
+
+   func FinishEdit()
+      var truck = editTruck
+      var route = points
+      var autopilot = editAutopilot
+      CancelEdit()
+      if autopilot != null
+         autopilot.Stop() // gives the vehicle back; the new route starts from where it is now
+      end
+      if route.Count() == 0
+         notifications.Notify("Маршрут отменён")
+         UpdateHints()
+         return
+      end
+      var next = new RouteAutopilot()
+      next.Drive(truck, route, notifications)
+      autopilots.Add(next)
+      notifications.Notify(autopilot != null ? "Маршрут изменён" : "Машина поехала по маршруту")
+      UpdateHints()
+   end
+
+   func CancelEdit()
+      if editTruck == null
+         return
+      end
+      editTask.Cancel()
+      editTask = null
+      editScreen.Sleep()
+      if editAutopilot != null
+         editAutopilot.SetEditing(false, onMap)
+         editAutopilot = null
+      end
+      editTruck = null
+      hovered = -1
+      dragged = -1
+      routeView.ClearNodes()
+      routeView.Hide()
+      UpdateHints()
+   end
+
+   // the ground under the cursor; cursorRange = its distance from the camera
+   func CursorGroundPoint() : Vector3d
+      var cursor = GetGlobalStorage().Get<UiCursorController>().GetScreenPosition()
+      var camera = GetCameraManager().GetActiveCamera()
+      var rayFrom = camera.GetViewWindowPos(cursor)
+      var cdt = ShootRayTerrain(rayFrom, camera.GetViewWindowRayDir(cursor), 2000., false)
+      if !cdt.IsValid()
+         return null
+      end
+      cursorRange = V3Dist(rayFrom, cdt.origin)
+      return cdt.origin
+   end
+end
+
+// Drives one vehicle along points with the game's AI route following (MOVE_BY_POINTS), like road worker
+// trucks do, and shows the route line on the map (hidden outside it, passed points dropped) until the
+// vehicle arrives or the route is cancelled.
+// An instance lives as long as its route: the route-following events hold it.
+class RouteAutopilot
+
+   [public]
+   func Drive(truck : Iactor, points : array<Vector3d>, notifications : NotificationSystem)
+      this.notifications = notifications
+      this.points = points
+      var routing = truck.Get<PropRouteFollowing>()
+      var start = truck.Get<Geom>().GetPos()
+      // route[0] is the start point (the vehicle itself), it drives to route[1], route[2], ...
+      var data = new RouteBehaviourStartData()
+      data.route.Add(new RouteNodeSaveDesc(start))
+      for var point in points
+         data.route.Add(new RouteNodeSaveDesc(point))
+      end
+      var datas = new dict<RouteBehaviourStartData>()
+      datas.Add(RouteBehaviourType.MOVE_BY_POINTS + "", data)
+      var order = new array<RouteBehaviourType>()
+      order.Add(RouteBehaviourType.MOVE_BY_POINTS)
+
+      view = new PlayerMarkerRoute(V3Zero())
+      view.Init()
+      view.AddNodeWithReturn(start)
+      for var point in points
+         view.AddNodeWithReturn(point)
+      end
+      eagle = $globalStorage.Get<GameSession>().GetEagleCameraController()
+      eagle.OnStateChanged += HandleEagleStateChanged
+      HandleEagleStateChanged(eagle.IsActive())
+
+      liveTruck = truck
+      truck.TryGet<PropTruckGearboxController>()?.SetGearState(GearState.AUTO)
+      routing.OnFinish += HandleRouteFinish
+      routing.OnCancel += HandleRouteEnd
+      routing.StartRouting(datas, order)
+      routing.SetTerrainDeformationEnabling(false)
+      progressTask = GetLevelScheduler().ScheduleEx(PROGRESS_PERIOD_MS, PROGRESS_PERIOD_MS, UpdateProgress)
+      var entity = truck.Get<PropReplicated>()?.GetEntity()
+      entity?.GetController<UserOwnershipController>().AddOwnershipReason(OwnershipPriorities.AI_CONTROLLER_PRIORITY)
+      TruckPhysUnitController.GetTruckUserOwnershipController(entity)?.AddOwnershipReason(OwnershipPriorities.AI_CONTROLLER_PRIORITY)
+   end
+
+   [public]
+   func IsDriving() : bool
+      return liveTruck != null
+   end
+
+   [public]
+   func GetTruck() : Iactor
+      return liveTruck
+   end
+
+   // index of the point the vehicle is heading for
+   func NextPoint() : int
+      var descs = liveTruck.Get<PropRouteFollowing>().GetBehaviourSaveDescs()
+      var desc = (MoveByPointsRouteBehaviourSaveDesc)descs.TryGet(RouteBehaviourType.MOVE_BY_POINTS + "")
+      // the vehicle heads for route[currentNode + 1], which is points[currentNode]
+      var next = desc == null ? 0 : desc.currentNode
+      return next < 0 ? 0 : next
+   end
+
+   // the points the vehicle has not reached yet
+   [public]
+   func RemainingPoints() : array<Vector3d>
+      var result = new array<Vector3d>()
+      var i = NextPoint()
+      while i < points.Count()
+         result.Add(points[i])
+         i += 1
+      end
+      return result
+   end
+
+   // while the route is edited, the editor shows it instead of this line
+   [public]
+   func SetEditing(editing : bool, onMap : bool)
+      this.editing = editing
+      if view != null // null once the route has ended
+         HandleEagleStateChanged(onMap)
+      end
+   end
+
+   // cancel the route: OnCancel gives the vehicle back
+   [public]
+   func Stop()
+      if liveTruck != null
+         liveTruck.Get<PropRouteFollowing>().CancelRouteOnlyUnit()
+      end
+   end
+
+   const PROGRESS_PERIOD_MS = 500
+
+   var liveTruck : Iactor
+   var points : array<Vector3d>
+   var editing : bool
+   var view : PlayerMarkerRoute
+   var shownFrom : int // the line shows the vehicle, then points[shownFrom], ...
+   var progressTask : AsyncSchedulerTask
+   var notifications : NotificationSystem
+   var eagle : EagleCameraController
+
+   // drop the points the vehicle has passed from the line
+   func UpdateProgress()
+      var next = NextPoint()
+      if next <= shownFrom
+         return
+      end
+      shownFrom = next
+      view.ClearNodes()
+      view.AddNodeWithReturn(liveTruck.Get<Geom>().GetPos())
+      var i = shownFrom
+      while i < points.Count()
+         view.AddNodeWithReturn(points[i])
+         i += 1
+      end
+      HandleEagleStateChanged(eagle.IsActive()) // adding nodes shows a hidden line
+   end
+
+   // the route line is huge in the 3D world: show it only on the map
+   func HandleEagleStateChanged(toEagle : bool)
+      if toEagle and !editing
+         view.Show()
+      else
+         view.Hide()
+      end
+   end
+
+   func HandleRouteFinish()
+      notifications.Notify("Машина доехала до конца маршрута")
+      HandleRouteEnd()
+   end
+
+   // route finished or cancelled: remove the route line, give the vehicle back
+   func HandleRouteEnd()
+      if liveTruck == null
+         return
+      end
+      var routing = liveTruck.Get<PropRouteFollowing>()
+      routing.OnFinish.Clear(this)
+      routing.OnCancel.Clear(this)
+      routing.SetTerrainDeformationEnabling(true)
+      if routing.TruckInputExist()
+         routing.SetPedalsAndSteering(V2Zero())
+         routing.SetHandbrake(true)
+      end
+      var entity = liveTruck.Get<PropReplicated>()?.GetEntity()
+      entity?.GetController<UserOwnershipController>().RemoveOwnershipReason(OwnershipPriorities.AI_CONTROLLER_PRIORITY)
+      TruckPhysUnitController.GetTruckUserOwnershipController(entity)?.RemoveOwnershipReason(OwnershipPriorities.AI_CONTROLLER_PRIORITY)
+      liveTruck.TryGet<PropTruckGearboxController>()?.SetPreviousGearState()
+      liveTruck = null
+      progressTask.Cancel()
+      progressTask = null
+      eagle.OnStateChanged.Clear(this)
+      view.ClearNodes()
+      view.Hide()
+      view.GetStartNode().owner.Terminate()
+      view.Terminate()
+      view = null
+   end
+end
