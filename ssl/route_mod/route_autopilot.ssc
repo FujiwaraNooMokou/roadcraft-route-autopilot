@@ -12,6 +12,7 @@ import game.truck.gearbox.truck_gearbox_state
 import game.truck.hovered_truck_hint_state
 import game.truck.truck_phys_unit
 import input.input_screen_priority_enum
+import main.application_mode.application_mode_rb_simple
 import main.game_session.game_context_fsm_state_eagle_mode
 import main.game_session.game_session
 import main.global_typemap
@@ -22,6 +23,7 @@ import network.redstone.replication.prop_replicated
 import packages.package_input_screen.input_screen
 import packages.package_input_screen.input_screen_event
 import packages.package_ui_cursor_controller.ui_cursor_controller
+import packages.package_user_manager.user_settings
 import ssl.cdt_info
 import ssl.cdt_refine
 import ssl.geom
@@ -74,11 +76,11 @@ class RouteModController
       var cancelEvent = editScreen.Get(cancelLink)
       cancelEvent.OnPress += HandleCancel
 
-      routeHint = new NavLegendHint(LABEL_ROUTE, toggleEvent, null)
-      pointHint = new NavLegendHint(LABEL_POINT, clickEvent, null)
-      deleteHint = new NavLegendHint(LABEL_DELETE, deleteEvent, null)
-      cancelHint = new NavLegendHint(LABEL_CANCEL, cancelEvent, null)
-      goHint = new NavLegendHint(LABEL_GO, toggleEvent, null)
+      routeHint = new NavLegendHint(Tr(LABEL_ROUTE_EN, LABEL_ROUTE_RU), toggleEvent, null)
+      pointHint = new NavLegendHint(Tr(LABEL_POINT_EN, LABEL_POINT_RU), clickEvent, null)
+      deleteHint = new NavLegendHint(Tr(LABEL_DELETE_EN, LABEL_DELETE_RU), deleteEvent, null)
+      cancelHint = new NavLegendHint(Tr(LABEL_CANCEL_EN, LABEL_CANCEL_RU), cancelEvent, null)
+      goHint = new NavLegendHint(Tr(LABEL_GO_EN, LABEL_GO_RU), toggleEvent, null)
 
       routeView = new PlayerMarkerRoute(V3Zero())
       routeView.Init()
@@ -93,14 +95,30 @@ class RouteModController
    const CLICK_ACTION = "Game.EnterTruck"
    const DELETE_ACTION = "Game.RouteModDelete"
    const CANCEL_ACTION = "Game.RouteModCancel"
-   const LABEL_ROUTE = "Маршрут"
-   const LABEL_EDIT = "Изменить маршрут"
-   const LABEL_CANCEL = "Отменить маршрут"
-   const LABEL_POINT = "Точка маршрута"
-   const LABEL_DELETE = "Удалить точку"
-   const LABEL_GO = "Поехать"
+   const LABEL_ROUTE_EN = "Route"
+   const LABEL_ROUTE_RU = "Маршрут"
+   const LABEL_EDIT_EN = "Edit route"
+   const LABEL_EDIT_RU = "Изменить маршрут"
+   const LABEL_CANCEL_EN = "Cancel route"
+   const LABEL_CANCEL_RU = "Отменить маршрут"
+   const LABEL_POINT_EN = "Waypoint"
+   const LABEL_POINT_RU = "Точка маршрута"
+   const LABEL_DELETE_EN = "Delete waypoint"
+   const LABEL_DELETE_RU = "Удалить точку"
+   const LABEL_GO_EN = "Start driving"
+   const LABEL_GO_RU = "Поехать"
    // a point is under the cursor within this share of the distance from the camera to the ground under it
    const PICK_SCALE = 0.03
+
+   func IsRussian() : bool
+      var app = $globalStorage.TryGet<ApplicationModeRbSimple>()
+      var us = app?.GetUserSystem()?.GetUserSettings()
+      return us != null and us.GetLanguage() == "russian"
+   end
+
+   func Tr(en : string, ru : string) : string
+      return IsRussian() ? ru : en
+   end
 
    var eagle : EagleCameraController
    var notifications : NotificationSystem
@@ -186,6 +204,10 @@ class RouteModController
       tooltip.RemoveHint(cancelHint)
       tooltip.RemoveHint(goHint)
       if editTruck != null
+         pointHint.label = Tr(LABEL_POINT_EN, LABEL_POINT_RU)
+         deleteHint.label = Tr(LABEL_DELETE_EN, LABEL_DELETE_RU)
+         goHint.label = Tr(LABEL_GO_EN, LABEL_GO_RU)
+         cancelHint.label = Tr(LABEL_CANCEL_EN, LABEL_CANCEL_RU)
          tooltip.AddHint(pointHint, 1)
          if hovered != -1
             tooltip.AddHint(deleteHint, 1)
@@ -198,12 +220,12 @@ class RouteModController
          if routing != null and routing.IsBehaviourSupported(RouteBehaviourType.MOVE_BY_POINTS)
             if routing.IsOnRoute()
                if FindAutopilot(truck) != null
-                  routeHint.label = LABEL_EDIT
+                  routeHint.label = Tr(LABEL_EDIT_EN, LABEL_EDIT_RU)
                else
-                  routeHint.label = routing.TryGetRoadPlanIndex() == -1 ? LABEL_CANCEL : ""
+                  routeHint.label = routing.TryGetRoadPlanIndex() == -1 ? Tr(LABEL_CANCEL_EN, LABEL_CANCEL_RU) : ""
                end
             else
-               routeHint.label = LABEL_ROUTE
+               routeHint.label = Tr(LABEL_ROUTE_EN, LABEL_ROUTE_RU)
             end
             if routeHint.label != ""
                tooltip.AddHint(routeHint, 1)
@@ -220,12 +242,12 @@ class RouteModController
       end
       var hoveredTruck = HoveredTruck()
       if hoveredTruck == null
-         notifications.Notify("Наведите курсор на машину и нажмите Y")
+         notifications.Notify(Tr("Hover over a vehicle and press Y", "Наведите курсор на машину и нажмите Y"))
          return
       end
       var routing = hoveredTruck.TryGet<PropRouteFollowing>()
       if routing == null or !routing.IsBehaviourSupported(RouteBehaviourType.MOVE_BY_POINTS)
-         notifications.Notify("Эта техника не умеет ездить по маршруту")
+         notifications.Notify(Tr("This vehicle does not support routes", "Эта техника не умеет ездить по маршруту"))
          return
       end
       if routing.IsOnRoute()
@@ -238,11 +260,11 @@ class RouteModController
             return
          end
          if routing.TryGetRoadPlanIndex() != -1
-            notifications.Notify("Машина занята дорожными работами")
+            notifications.Notify(Tr("Vehicle is busy with road work", "Машина занята дорожными работами"))
             return
          end
          routing.CancelRouteOnlyUnit()
-         notifications.Notify("Маршрут отменён")
+         notifications.Notify(Tr("Route cancelled", "Маршрут отменён"))
          UpdateHints()
          return
       end
@@ -365,7 +387,7 @@ class RouteModController
          autopilot.Stop()
          UpdateHints()
       end
-      notifications.Notify("Маршрут отменён")
+      notifications.Notify(Tr("Route cancelled", "Маршрут отменён"))
    end
 
    func FinishEdit()
@@ -377,14 +399,14 @@ class RouteModController
          autopilot.Stop() // gives the vehicle back; the new route starts from where it is now
       end
       if route.Count() == 0
-         notifications.Notify("Маршрут отменён")
+         notifications.Notify(Tr("Route cancelled", "Маршрут отменён"))
          UpdateHints()
          return
       end
       var next = new RouteAutopilot()
       next.Drive(truck, route, notifications)
       autopilots.Add(next)
-      notifications.Notify(autopilot != null ? "Маршрут изменён" : "Машина поехала по маршруту")
+      notifications.Notify(autopilot != null ? Tr("Route updated", "Маршрут изменён") : Tr("Vehicle is driving along the route", "Машина поехала по маршруту"))
       UpdateHints()
    end
 
@@ -564,7 +586,10 @@ class RouteAutopilot
    end
 
    func HandleRouteFinish()
-      notifications.Notify("Машина доехала до конца маршрута")
+      var app = $globalStorage.TryGet<ApplicationModeRbSimple>()
+      var us = app?.GetUserSystem()?.GetUserSettings()
+      var isRu = us != null and us.GetLanguage() == "russian"
+      notifications.Notify(isRu ? "Машина доехала до конца маршрута" : "Vehicle reached the destination")
       HandleRouteEnd()
    end
 
