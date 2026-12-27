@@ -25,19 +25,19 @@
 
 ## Установка
 
-### Вариант 1 — через RoadCraft Mod Manager (рекомендуется, совместимо с другими модами)
-1. Скачайте этот репозиторий (или `.zip`-архив).
-2. В **RoadCraft Mod Manager** нажмите **«+ ZIP»** (или **«+ Папка»**) и выберите мод.
+### Вариант 1 — через [RoadCraft Mod Manager](https://github.com/FujiwaraNooMokou/roadcraft-mod-manager) (рекомендуется, совместимо с другими модами)
+1. Скачайте [RoadCraft Mod Manager](https://github.com/FujiwaraNooMokou/roadcraft-mod-manager/releases) и архив `roadcraft-route-autopilot-v1.0.0.zip` со страницы [Releases](https://github.com/FujiwaraNooMokou/roadcraft-route-autopilot/releases).
+2. В **RoadCraft Mod Manager** нажмите **«+ ZIP»** и выберите скачанный архив мода.
 3. Поставьте галочку напротив **Route Autopilot** и нажмите **«Применить в игру»**.
 
 ### Вариант 2 — автономная установка без менеджера (Python 3.10+)
-1. Закройте RoadCraft.
+1. Распакуйте `roadcraft-route-autopilot-v1.0.0.zip` и закройте RoadCraft.
 2. Запустите `Install_RouteAutopilot.bat`.
    Скрипт сам найдёт игру, сделает резервную копию оригиналов в `.work/backup/`, скомпилирует мод под вашу текущую версию игры, установит его и перегенерирует `.cache`.
 3. Для удаления запустите `Uninstall_RouteAutopilot.bat`.
 
-### Вариант 3 — собрать отдельные файлы для ручной замены в `.pak` (7-Zip / WinRAR)
-Запустите `Build_Manual_Files.bat` — скрипт соберёт папку `manual_pak_files/` и архив `manual_pak_files.zip` с разложенными файлами для `default_ssl.pak`, `resources.pak` и `default_other.pak`, а также подробную инструкцию `MANUAL_INSTALL.txt`.
+### Вариант 3 — ручная замена файлов в `.pak` (7-Zip / WinRAR)
+Скачайте `RouteAutopilot_Manual-v1.0.0.zip` со страницы [Releases](https://github.com/FujiwaraNooMokou/roadcraft-route-autopilot/releases) (или соберите его сами под вашу версию игры через `Build_Manual_Files.bat`) и следуйте инструкции `MANUAL_INSTALL.txt` внутри архива.
 
 ## Ограничения
 
