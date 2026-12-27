@@ -1,7 +1,7 @@
 {
   "id": "route_autopilot",
   "name": "Route Autopilot",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "ssl_patch",
   "description": "Свои маршруты по точкам на карте (eagle mode) для любой техники игрока с иконками автопилота и постановкой на ручник.",
   "new_modules": [

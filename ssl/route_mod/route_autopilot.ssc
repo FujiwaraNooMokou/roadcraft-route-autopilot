@@ -23,6 +23,7 @@ import packages.package_input_screen.input_screen
 import packages.package_input_screen.input_screen_event
 import packages.package_ui_cursor_controller.ui_cursor_controller
 import ssl.cdt_info
+import ssl.cdt_refine
 import ssl.geom
 import ssl.iactor
 import ssl.async_scheduler
@@ -81,6 +82,10 @@ class RouteModController
 
       routeView = new PlayerMarkerRoute(V3Zero())
       routeView.Init()
+      groundRefine = new CdtRefine()
+      groundRefine.cdtOnPhysMove = true
+      groundRefine.cdtOnTerrain = true
+      groundRefine.layerAnimObj = true
       autopilots = new array<RouteAutopilot>()
    end
 
@@ -109,6 +114,7 @@ class RouteModController
    var cancelHint : NavLegendHint
    var goHint : NavLegendHint
    var routeView : PlayerMarkerRoute
+   var groundRefine : CdtRefine
    var autopilots : array<RouteAutopilot>
    var onMap : bool
    // editing: the vehicle, its position when editing started, the points, the autopilot whose route is edited
@@ -401,12 +407,24 @@ class RouteModController
       UpdateHints()
    end
 
-   // the ground under the cursor; cursorRange = its distance from the camera
+   // the surface under the cursor (terrain, static geometry, and player-built bridges);
+   // cursorRange = its distance from the camera
    func CursorGroundPoint() : Vector3d
       var cursor = GetGlobalStorage().Get<UiCursorController>().GetScreenPosition()
       var camera = GetCameraManager().GetActiveCamera()
       var rayFrom = camera.GetViewWindowPos(cursor)
-      var cdt = ShootRayTerrain(rayFrom, camera.GetViewWindowRayDir(cursor), 2000., false)
+      var rayDir = camera.GetViewWindowRayDir(cursor)
+      groundRefine.ClearSkipGeoms()
+      if editTruck != null
+         groundRefine.AddSkipActor(editTruck)
+      end
+      for var node in routeView.GetNodes()
+         groundRefine.AddSkipActor(node.owner)
+      end
+      var cdt = ShootRayEx(rayFrom, rayDir, 2000., groundRefine)
+      if !cdt.IsValid()
+         cdt = ShootRayTerrain(rayFrom, rayDir, 2000., false)
+      end
       if !cdt.IsValid()
          return null
       end
